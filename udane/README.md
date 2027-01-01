@@ -26,7 +26,7 @@ Keep one server only. The records are in one file on its disk, so never add a se
 
 1. **Shop phone (Android, Chrome):** open your-link/shop, make the account while standing in the shop, and press "save its location". In the Chrome menu choose **Add to Home screen**, and open it from there.
 2. **You:** open admin and approve the shop.
-3. **Shop phone:** Stock > Add from list. Begin with the 30 items that sell most, with real prices and counts.
+3. **Shop phone:** Stock > Add from Excel for a whole list (.xlsx or .csv), or Stock > Add from list. Begin with the 30 items that sell most, with real prices and counts.
 4. **Shop phone:** Today > Shop details: add the shop's UPI ID and the online hours. Then press **Turn on alerts** and check that the test alert comes.
 5. **Delivery partner's phone:** open your-link/ride, make an account. Approve it in admin. Turn on alerts.
 6. **You:** admin > Prices and settings: check the delivery charge, and add Udane's UPI ID if customers may pay the partner by UPI.
@@ -54,5 +54,5 @@ Keep the shop's own bill book for the first week, in case something goes wrong.
 
 ## For a developer
 
-Node 22, SQLite (built in), two libraries. `npm ci`, then `SETUP_KEY=something-long npm start`, and open http://localhost:3000. `npm test` runs the server checks. Records live in `DATA_DIR/udane.db`; daily copies are in `DATA_DIR/backups`. Alerts and location need https, or localhost. When you change anything in `public`, raise the number in `public/sw.js`.
+Node 22, SQLite (built in), two libraries. `npm ci`, then `SETUP_KEY=something-long npm start`, and open http://localhost:3000. `npm test` runs the server checks. Records live in `DATA_DIR/udane.db`; daily copies are in `DATA_DIR/backups`. Product photos are separate files in `DATA_DIR/photos` and are not in the backup. Alerts and location need https, or localhost. When you change anything in `public`, raise the number in `public/sw.js`.
 To restore a backup: stop the server, replace `udane.db`, delete `udane.db-wal` and `udane.db-shm`, start it.
