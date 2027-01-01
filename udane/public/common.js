@@ -41,7 +41,9 @@ let es; const startLive = () => { stopLive(); es = new EventSource('/api/events?
 const typing = () => { const e = document.activeElement; return root.contains(e) && e.matches('input,select') ; };
 /* While someone types in a search box, only the list under it changes. Replacing the box itself would break the phone keyboard. */
 let down = false;
-const full = () => (ui.me ? (ui.data ? view() : `<p class="empty">${T('One moment.')}</p>`) : login()) + (ui.toast ? `<div class="toast" role="status"><span>${E(ui.toast.text)}</span>${ui.toast.undo ? `<button data-a="${E(ui.toast.undo)}">${T('Undo')}</button>` : ''}</div>` : '');
+const whole = () => (ui.me ? (ui.data ? view() : `<p class="empty">${T('One moment.')}</p>`) : login()) + (ui.toast ? `<div class="toast" role="status"><span>${E(ui.toast.text)}</span>${ui.toast.undo ? `<button data-a="${E(ui.toast.undo)}">${T('Undo')}</button>` : ''}</div>` : '');
+/* If one open sheet cannot be drawn, close it rather than freeze the app. */
+const full = () => { try { return whole(); } catch (e) { console.error(e); ui.sheet = null; return whole(); } };
 function drawList() { const t = document.createElement('template'); t.innerHTML = full(); const a = [...root.querySelectorAll('[data-list]')].at(-1), b = [...t.content.querySelectorAll('[data-list]')].at(-1); if (a && b && a.innerHTML !== b.innerHTML) a.innerHTML = b.innerHTML; later = true; }
 export function draw(force) {
   if (!root) return; if (!force && down) { later = true; return; } if (!force && typing()) { if (document.activeElement.hasAttribute('data-live')) drawList(); else later = true; return; } later = false;
