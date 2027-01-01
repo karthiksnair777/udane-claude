@@ -18,7 +18,7 @@ You need a GitHub account (free) and a Render account with a card.
 3. On Render choose **New > Blueprint** and connect that repository. It reads `render.yaml`. For `CONTACT` type your email. It is shown on the privacy page. Check the price shown, then approve.
 4. Wait until the service says it is live. Your link looks like `https://udane-xxxx.onrender.com`.
 5. On Render open the service, then **Environment**, and copy the value of `SETUP_KEY`.
-6. Open your-link/admin, paste the setup key, and make your admin account. Do this straight away. The key works only once.
+6. Open your-link/admin, paste the setup key, and make your admin account. Do this straight away. Keep the key private: it can also replace a lost admin PIN.
 
 Keep one server only. The records are in one file on its disk, so never add a second instance or remove the disk.
 
@@ -26,10 +26,11 @@ Keep one server only. The records are in one file on its disk, so never add a se
 
 1. **Shop phone (Android, Chrome):** open your-link/shop, make the account while standing in the shop, and press "save its location". In the Chrome menu choose **Add to Home screen**, and open it from there.
 2. **You:** open admin and approve the shop.
-3. **Shop phone:** Stock > Add from Excel for a whole list (.xlsx or .csv), or Stock > Add from list. Begin with the 30 items that sell most, with real prices and counts.
+3. **Shop phone:** Stock > Add from Excel for a whole list (.xlsx or .csv), or Stock > Add from list. Begin with the 30 items that sell most, with real prices and counts. Use Stock > Count the shelf to correct many at once.
 4. **Shop phone:** Today > Shop details: add the shop's UPI ID and the online hours. Then press **Turn on alerts** and check that the test alert comes.
 5. **Delivery partner's phone:** open your-link/ride, make an account. Approve it in admin. Turn on alerts.
-6. **You:** admin > Prices and settings: check the delivery charge, and add Udane's UPI ID if customers may pay the partner by UPI.
+6. **You:** add a Help number in admin > Prices and settings, then follow the "Ready for real customers" list in To do.
+7. **You:** admin > Prices and settings: check the delivery charge, and add Udane's UPI ID if customers may pay the partner by UPI.
 
 ## Check these before real customers
 
