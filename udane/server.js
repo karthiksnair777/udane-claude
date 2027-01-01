@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as webpush from 'web-push';
 import QR from 'qrcode';
 import CATALOGUE from './catalogue.js';
+import { knownPhoto, searchWords } from './photos.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), DATA = process.env.DATA_DIR || path.join(HERE, 'data'), PORT = process.env.PORT || 3000;
 fs.mkdirSync(path.join(DATA, 'backups'), { recursive: true });
@@ -27,7 +28,7 @@ CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, g TEXT, no TEXT, shop TEX
 CREATE INDEX IF NOT EXISTS orders_status ON orders(status); CREATE INDEX IF NOT EXISTS orders_shop ON orders(shop,at); CREATE INDEX IF NOT EXISTS orders_cust ON orders(customer,at);
 CREATE TABLE IF NOT EXISTS push(endpoint TEXT PRIMARY KEY, user TEXT REFERENCES users(id), sub TEXT);
 CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, t INTEGER, by TEXT, who TEXT, text TEXT);`);
-for (const [t, c, d] of [['items', 'photo', "TEXT DEFAULT ''"], ['items', 'photo_try', 'INTEGER DEFAULT 0'], ['orders', 'want', "TEXT DEFAULT 'cash'"]]) if (!db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${d}`);
+for (const [t, c, d] of [['items', 'photo', "TEXT DEFAULT ''"], ['items', 'photo_try', 'INTEGER DEFAULT 0'], ['items', 'photo_by', "TEXT DEFAULT ''"], ['orders', 'want', "TEXT DEFAULT 'cash'"]]) if (!db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${d}`);
 const PHOTOS = path.join(DATA, 'photos'); fs.mkdirSync(PHOTOS, { recursive: true });
 const cache = new Map(), Q = s => cache.get(s) || cache.set(s, db.prepare(s)).get(s);
 const one = (s, ...a) => Q(s).get(...a), all = (s, ...a) => Q(s).all(...a), run = (s, ...a) => Q(s).run(...a);
@@ -92,18 +93,42 @@ const weight = ls => ls.reduce((t, l) => t + kgOf(l), 0), feeFor = ls => { const
 const kmT = d => d == null ? '' : `, ${d.toFixed(1)} km away`;
 
 /* ---------- product photos: small files next to the database ---------- */
-function savePhoto(item, buf) {
+function savePhoto(item, buf, by = null) {
   const ext = buf[0] === 0xff && buf[1] === 0xd8 ? 'jpg' : buf.subarray(0, 4).toString('hex') === '89504e47' ? 'png' : buf.subarray(0, 4).toString() === 'RIFF' && buf.subarray(8, 12).toString() === 'WEBP' ? 'webp' : ''; if (!ext || buf.length > 250000) throw new Bad('This photo could not be used. Try another one.');
-  const f = randomBytes(12).toString('hex') + '.' + ext, was = one('SELECT photo p FROM items WHERE id=?', item)?.p; fs.writeFileSync(path.join(PHOTOS, f), buf); run('UPDATE items SET photo=? WHERE id=?', f, item); if (was) fs.rm(path.join(PHOTOS, was), { force: true }, () => { });
+  const f = randomBytes(12).toString('hex') + '.' + ext, was = one('SELECT photo p FROM items WHERE id=?', item)?.p; fs.writeFileSync(path.join(PHOTOS, f), buf); run('UPDATE items SET photo=?,photo_by=? WHERE id=?', f, by ? JSON.stringify(by) : '', item); if (was) fs.rm(path.join(PHOTOS, was), { force: true }, () => { });
 }
-/* Packet photos by barcode, from Open Food Facts: free to use, with credit. One at a time and slowly, as they ask. */
-const OFF = process.env.OFF_URL || 'https://world.openfoodfacts.org', hunt = []; let hunting = false;
+/* Real photos from two free libraries, both with credit: packets from Open Food Facts (by barcode or name), loose goods from Wikimedia Commons (photos.js). One at a time and slowly, as they ask. */
+const OFF = process.env.OFF_URL || 'https://world.openfoodfacts.org', FIND = process.env.OFF_URL || 'https://search.openfoodfacts.org', WIKI = process.env.WIKI_URL || 'https://commons.wikimedia.org', hunt = []; let hunting = false;
+const AGENT = { 'user-agent': `Udane/1.0 (https://${process.env.RAILWAY_PUBLIC_DOMAIN || 'udane-claude-production.up.railway.app'}; ${MAIL || 'grocery pilot, Kerala'})` }, ask = (u, x = {}) => fetch(u, { headers: AGENT, signal: AbortSignal.timeout(12000), ...x });
+const photoHost = u => { try { const x = new URL(u); return process.env.OFF_URL ? x.hostname === '127.0.0.1' : x.protocol === 'https:' && /^(images\.open(food|beauty|products|petfood)facts\.org|upload\.wikimedia\.org|thumb\.wikimedia\.org)$/.test(x.hostname); } catch { return false; } };
+const plain = h => String(h || '').replace(/<[^>]*>/g, ' ').replace(/&(amp|quot|#0?39|nbsp);/g, (m, k) => ({ amp: '&', quot: '"', nbsp: ' ' }[k] || "'")).replace(/\s+/g, ' ').trim().slice(0, 90);
+const offShot = (p, code) => { const u = p?.image_front_url || p?.image_front_small_url; return u && photoHost(u) ? { u, name: plain(Array.isArray(p.product_name) ? p.product_name[0] : p.product_name), by: { who: 'Open Food Facts contributors', lic: 'CC BY-SA 3.0', link: `https://world.openfoodfacts.org/product/${String(code || p.code || '').replace(/\D/g, '')}` } } : null; };
+async function wiki(q) {
+  const r = await ask(`${WIKI}/w/api.php?action=query&format=json&prop=imageinfo&iiprop=url%7Cextmetadata%7Cmime&iiurlwidth=500&iiextmetadatafilter=LicenseShortName%7CArtist&${q}`); if (!r.ok) throw Error('wiki ' + r.status);
+  return Object.values((await r.json()).query?.pages || {}).sort((a, b) => (a.index || 0) - (b.index || 0)).map(p => { const i = p.imageinfo?.[0], u = i?.thumburl; return u && /^image\/(jpeg|png|webp)$/.test(i.mime) && photoHost(u) ? { u, name: plain(p.title.replace(/^File:|\.\w+$/g, '')), by: { who: plain(i.extmetadata?.Artist?.value) || 'Unknown', lic: plain(i.extmetadata?.LicenseShortName?.value), link: String(i.descriptionurl || '').startsWith('https://commons.wikimedia.org/') ? i.descriptionurl : 'https://commons.wikimedia.org/' } } : null; }).filter(Boolean);
+}
+async function grab(iid, shot, force) { const g = await ask(shot.u, { redirect: 'error' }); if (!g.ok) throw Error('photo ' + g.status); const b = Buffer.from(await g.arrayBuffer()), i = one('SELECT photo p FROM items WHERE id=? AND gone=0', iid); if (i && (force || !i.p)) savePhoto(iid, b, shot.by); }
 async function findPhotos() {
   if (hunting) return; hunting = true;
-  try { while (hunt.length) { const { id: iid, barcode } = hunt[0]; let answered = false;
-    try { const h = { 'user-agent': `Udane/1.0 (${MAIL || 'grocery pilot, Kerala'})` }, r = await fetch(`${OFF}/api/v2/product/${barcode}.json?product_type=all&fields=image_front_small_url,image_front_url`, { headers: h, signal: AbortSignal.timeout(12000) }); answered = r.ok || r.status === 404; const p = r.ok ? (await r.json()).product : null, u = p?.image_front_url || p?.image_front_small_url;
-      if (u && (process.env.OFF_URL || /^images\.open(food|beauty|products|petfood)facts\.org$/.test(new URL(u).hostname)) ) { const g = await fetch(u, { headers: h, redirect: 'error', signal: AbortSignal.timeout(12000) }), b = Buffer.from(await g.arrayBuffer()); if (g.ok && !one('SELECT photo p FROM items WHERE id=?', iid)?.p) savePhoto(iid, b); } } catch (e) { console.error('photo', barcode, e.message); }
-    if (answered) run('UPDATE items SET photo_try=? WHERE id=?', now(), iid); hunt.shift(); changed(); if (hunt.length) await new Promise(r => setTimeout(r, +process.env.OFF_WAIT || 1500)); } } finally { hunting = false; }
+  try { while (hunt.length) { const h = hunt.shift(); hunt.now = 1; let answered = false;
+    try {
+      if (h.shot) await grab(h.id, h.shot, true);
+      else {
+        if (h.barcode.length >= 8) { const r = await ask(`${OFF}/api/v2/product/${h.barcode}.json?product_type=all&fields=product_name,image_front_small_url,image_front_url`); answered = r.ok || r.status === 404; const s = r.ok ? offShot((await r.json()).product, h.barcode) : null; if (s) await grab(h.id, s); }
+        const f = one('SELECT photo p FROM items WHERE id=?', h.id)?.p ? '' : knownPhoto(h.name, h.ml); if (f) { const [s] = await wiki('titles=' + encodeURIComponent('File:' + f)); answered = true; if (s) await grab(h.id, s); }
+      }
+    } catch (e) { console.error('photo', h.name, e.message); }
+    if (answered) run('UPDATE items SET photo_try=? WHERE id=?', now(), h.id); hunt.now = 0; changed(); if (hunt.length) await new Promise(r => setTimeout(r, +process.env.OFF_WAIT || 1200)); } } finally { hunt.now = 0; hunting = false; }
+}
+/* Items that can be looked up without asking anyone: a barcode not tried this week, or common goods we know a photo of. */
+const lookup = (shop, auto) => { const ls = all("SELECT id,name,ml,barcode,photo_try t FROM items WHERE shop=? AND gone=0 AND photo=''", shop).filter(i => !hunt.some(h => h.id === i.id) && (auto ? !i.t && (i.barcode.length >= 8 || knownPhoto(i.name, i.ml)) : (i.barcode.length >= 8 && i.t < now() - 7 * DAY) || (knownPhoto(i.name, i.ml) && i.t < now() - 6e4))); hunt.push(...ls); if (ls.length) setTimeout(findPhotos, 0); return ls.length; };
+/* The shop searches by name and taps the photo it wants. Only photos from that search can be used. */
+const seeks = new Map();
+async function seek(u, q) {
+  q = plain(q).slice(0, 60); if (q.length < 2) throw new Bad('Type the item name.'); const was = seeks.get(u.id) || { n: 0, at: now() }; if (now() - was.at > 6e5) { was.n = 0; was.at = now(); } if (++was.n > 40) throw new Bad('Too many searches. Wait a few minutes.', 429); seeks.set(u.id, was);
+  const words = searchWords(q) || q, packs = async w => { const r = await ask(`${FIND}/search?q=${encodeURIComponent(w.replace(/[^\p{L}\p{M}\p{N} ]/gu, ' '))}&page_size=16&fields=code,product_name,image_front_url`); if (!r.ok) throw Error('off ' + r.status); return ((await r.json()).hits || []).map(p => offShot(p)).filter(Boolean).slice(0, 8); };
+  const [a, b] = await Promise.allSettled([packs(words), wiki('generator=search&gsrnamespace=6&gsrlimit=10&gsrsearch=' + encodeURIComponent(words + ' filetype:bitmap'))]); if (a.reason) console.error('seek', a.reason.message); if (b.reason) console.error('seek', b.reason.message);
+  if (a.reason && b.reason) throw new Bad('Photos could not be searched now. Try again in a minute.', 503); was.key = randomBytes(6).toString('hex'); was.list = [...(a.value || []), ...(b.value || []).slice(0, 8)]; return { key: was.key, list: was.list.map(x => ({ u: x.u, name: x.name })) };
 }
 const withPhoto = ls => ls.map(l => ({ ...l, photo: l.item ? one('SELECT photo p FROM items WHERE id=?', l.item)?.p || '' : '' }));
 const upiLink = (upi, name, amt, note) => `upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(name)}&am=${Number(amt).toFixed(2)}&cu=INR&tn=${encodeURIComponent(note)}`;
@@ -202,11 +227,12 @@ const DO = {
   shop: {
     bill: newBill,
     voidbill(u, d) { const b = one('SELECT * FROM bills WHERE id=? AND shop=?', String(d.id), u.shop); if (!b) throw new Bad('Bill not found.', 404); if (b.void) throw new Bad('This bill is already cancelled.', 409); const why = pick(VOID, d.why); run('UPDATE bills SET void=1,void_why=?,void_by=?,void_at=? WHERE id=?', why, u.name, now(), b.id); for (const l of JSON.parse(b.lines)) if (l.item) moveStock(l.item, l.qty, 'Bill cancelled', b.id, u.name); log('Shop', u.name, `${b.method} bill ₹${b.total} at ${shopName(u.shop)} cancelled: ${why}`); },
-    item(u, d) { return { id: saveItem(u, d) }; },
-    items(u, d) { if (!Array.isArray(d.list) || !d.list.length || d.list.length > 300) throw new Bad('Enter a price and count for at least one item.'); let n = 0; for (const x of d.list) { try { saveItem(u, x); n++; } catch (e) { throw e instanceof Bad ? new Bad(`${one('SELECT name FROM products WHERE id=?', String(x.prod))?.name || x.name || 'Item'}: ${e.message}`) : e; } } return { n }; },
+    item(u, d) { const iid = saveItem(u, d); if (!d.id && !d.own) lookup(u.shop, true); return { id: iid }; },
+    items(u, d) { if (!Array.isArray(d.list) || !d.list.length || d.list.length > 300) throw new Bad('Enter a price and count for at least one item.'); let n = 0; for (const x of d.list) { try { saveItem(u, x); n++; } catch (e) { throw e instanceof Bad ? new Bad(`${one('SELECT name FROM products WHERE id=?', String(x.prod))?.name || x.name || 'Item'}: ${e.message}`) : e; } } lookup(u.shop, true); return { n }; },
     photo(u, d) { const i = myItem(u, d.id), b = Buffer.from(String(d.data || ''), 'base64'); savePhoto(i.id, b); },
-    nophoto(u, d) { const i = myItem(u, d.id); if (i.photo) fs.rm(path.join(PHOTOS, i.photo), { force: true }, () => { }); run("UPDATE items SET photo='' WHERE id=?", i.id); },
-    findphotos(u) { const ls = all("SELECT id,barcode FROM items WHERE shop=? AND gone=0 AND photo='' AND length(barcode)>=8 AND photo_try<?", u.shop, now() - 7 * DAY).filter(i => !hunt.some(h => h.id === i.id)); if (!ls.length) throw new Bad(one("SELECT 1 x FROM items WHERE shop=? AND gone=0 AND photo='' AND length(barcode)>=8", u.shop) ? 'No more photos were found. Take your own for the rest.' : 'Only items with a barcode can be searched. Add barcodes, or take your own photos.'); hunt.push(...ls); setTimeout(findPhotos, 0); return { n: ls.length }; },
+    nophoto(u, d) { const i = myItem(u, d.id); if (i.photo) fs.rm(path.join(PHOTOS, i.photo), { force: true }, () => { }); run(`UPDATE items SET photo='',photo_by='',photo_try=${now()} WHERE id=?`, i.id); },
+    findphotos(u) { const n = lookup(u.shop); if (!n) throw new Bad(one("SELECT 1 x FROM items WHERE shop=? AND gone=0 AND photo=''", u.shop) ? 'Open an item and press Search photos, or take your own.' : 'Every item has a photo.'); return { n }; },
+    usephoto(u, d) { const i = myItem(u, d.id), s = seeks.get(u.id), shot = s?.key && s.key === d.key ? s.list[Number(d.n)] : null; if (!shot) throw new Bad('Search again and choose a photo.'); for (let n = hunt.length; n--;) if (hunt[n].id === i.id) hunt.splice(n, 1); hunt.unshift({ id: i.id, name: i.name, shot }); setTimeout(findPhotos, 0); },
     import(u, d) {
       if (!Array.isArray(d.list) || !d.list.length || d.list.length > 250) throw new Bad('No items were found in this file.'); let added = 0, updated = 0; const bad = [];
       for (const x of d.list) { db.exec('SAVEPOINT r'); try {
@@ -214,7 +240,7 @@ const DO = {
         if (i) { saveItem(u, { id: i.id, name: i.name, ml: i.ml || x.ml, price: x.price, barcode: code || i.barcode, low: x.low === '' || x.low == null ? i.low : x.low }); if (d.counts && x.count !== '' && x.count != null) { const c = r3(num(x.count, 'Enter how many you have.', 0, 1e5)); if (i.unit !== 'kg' && !Number.isInteger(c)) throw new Bad('This item is sold in whole numbers.'); const diff = r3(c - stock(i.id)); if (diff) moveStock(i.id, diff, 'Count correction', 'Excel', u.name); } updated++; }
         else { saveItem(u, { name, ml: x.ml, unit: x.unit, price: x.price, open: x.count === '' || x.count == null ? 0 : x.count, barcode: code, low: x.low }); added++; }
         db.exec('RELEASE r'); } catch (e) { db.exec('ROLLBACK TO r'); db.exec('RELEASE r'); if (!(e instanceof Bad)) throw e; bad.push({ row: Number(x.row) || 0, name: String(x.name || '').slice(0, 60), why: e.message }); } }
-      log('Shop', u.name, `${shopName(u.shop)}: Excel list, ${added} added, ${updated} updated`); return { added, updated, bad };
+      log('Shop', u.name, `${shopName(u.shop)}: Excel list, ${added} added, ${updated} updated`); lookup(u.shop, true); return { added, updated, bad };
     },
     gone(u, d) { const i = myItem(u, d.id); if (one(`SELECT COUNT(*) n FROM orders WHERE shop=? AND status IN('placed','changed','packing','ready') AND lines LIKE ?`, u.shop, `%"${i.id}"%`).n) throw new Bad('This item is in an open order. Finish that order first.'); run('UPDATE items SET gone=1 WHERE id=?', i.id); log('Shop', u.name, `${i.name} at ${shopName(u.shop)}: removed`); },
     adj(u, d) { const i = myItem(u, d.id), n = qtyOk(d.qty, i.unit), out = d.dir < 0, why = pick(out ? OUT : IN, d.why), have = stock(i.id); if (out && n > Math.max(0, have)) throw new Bad(`Only ${Math.max(0, have)} left.`); moveStock(i.id, out ? -n : n, why, '', u.name); if (!out && i.off) run('UPDATE items SET off=0 WHERE id=?', i.id); if (why !== 'New stock') log('Shop', u.name, `${i.name} at ${shopName(u.shop)}: ${out ? '−' : '+'}${n}, ${why.toLowerCase()}`); },
@@ -287,7 +313,7 @@ const SEE = {
       items: all('SELECT i.id,i.prod,i.name,i.ml,i.unit,i.price,i.barcode,i.low,i.off,i.photo,p.find,(SELECT COALESCE(SUM(qty),0) FROM moves WHERE item=i.id) n,(SELECT COUNT(*) FROM moves WHERE item=i.id AND why=\'Bill\' AND at>?) hot FROM items i JOIN products p ON p.id=i.prod WHERE i.shop=? AND i.gone=0 ORDER BY hot DESC,i.at', now() - 30 * DAY, s.id).map(({ hot, ...i }) => ({ ...i, n: r3(i.n) })),
       bills: all('SELECT * FROM bills WHERE shop=? AND at>? ORDER BY at DESC LIMIT 150', s.id, since).map(b => ({ id: b.id, method: b.method, name: b.name, total: b.total, lines: JSON.parse(b.lines), at: b.at, who: b.who, void: b.void, why: b.void_why, by: b.void_by })),
       orders: all("SELECT * FROM orders WHERE shop=? AND (status IN('placed','changed','packing','ready','out','returning') OR changed>? OR (status='done' AND pay='cash' AND cash_back=0)) ORDER BY at DESC LIMIT 100", s.id, now() - 7 * DAY).map(full).map(o => ({ id: o.id, no: o.no, at: o.at, changed: o.changed, name: o.name, phone: OPEN.includes(o.status) ? o.phone : '', place: o.place, lines: withPhoto(o.lines), total: o.total, status: o.status, pay: o.pay, pcode: o.status === 'ready' ? o.pcode : '', rider: userOf(o.rider)?.name || '', cash_back: o.cash_back, paid: o.shop_paid, last: o.events.at(-1).text, fresh: !one("SELECT 1 x FROM orders WHERE customer=? AND status='done'", o.customer), limit: o.status === 'placed' ? o.changed + LIMIT.placed * 6e4 : 0 })),
-      have: all('SELECT prod FROM items WHERE shop=? AND gone=0', s.id).length, finding: hunt.length };
+      have: all('SELECT prod FROM items WHERE shop=? AND gone=0', s.id).length, finding: hunt.length + (hunt.now || 0) };
   },
   rider(u) {
     const view = o => { const s = shopOf(o.shop), mine = o.rider === u.id; return { id: o.id, no: o.no, status: o.status, shop: s.name, splace: s.place, slat: s.lat, slng: s.lng, sphone: mine ? s.phone : '', km: dist(s, o), total: o.total, fee: o.fee, want: o.want, n: o.lines.filter(l => l.qty).length, ...(mine && ['ready', 'out', 'returning'].includes(o.status) ? { name: o.name, phone: o.phone, place: o.place, lat: o.lat, lng: o.lng } : {}) }; };
@@ -334,6 +360,7 @@ async function api(req, res, url) {
   if (p === 'state') { const s = JSON.stringify({ me: pub(u), now: 0, ...SEE[u.role](u, Object.fromEntries(url.searchParams)) }), tag = `"${sha(s).slice(0, 20)}"`; if (req.headers['if-none-match'] === tag) { res.writeHead(304, { etag: tag, 'x-time': now() }); return res.end(); } res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-cache', etag: tag, 'x-time': now() }); return res.end(s); }
   if (p === 'events') { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' }); res.write('retry: 3000\ndata: x\n\n'); live.add(res); req.on('close', () => live.delete(res)); return; }
   if (p === 'catalogue' && u.role === 'shop') return send(res, 200, all('SELECT id,name,ml,find,unit FROM products WHERE id NOT IN(SELECT prod FROM items WHERE shop=? AND gone=0) ORDER BY rowid', u.shop));
+  if (p === 'seek' && u.role === 'shop') return send(res, 200, await seek(u, url.searchParams.get('q')));
   if (p === 'moves' && u.role === 'shop') return send(res, 200, all('SELECT qty,why,who,at FROM moves WHERE item=? ORDER BY id DESC LIMIT 30', myItem(u, url.searchParams.get('id')).id));
   if (p === 'qr') { const o = url.searchParams.get('order'); let upi, name, amt, note; if (u.role === 'shop' && !o) { const s = mineShop(u); upi = s.upi; name = s.name; amt = num(url.searchParams.get('amt'), 'Enter the amount.', .01, 1e6); note = 'Bill'; } else if (u.role === 'rider' && o) { const x = must(riderOrder(u, o), 'out'); upi = S().upi; name = 'Udane'; amt = r2(x.total + x.fee); note = 'Order ' + x.no; } else if (u.role === 'customer' && o) { const x = must(load(o), 'out'); if (x.customer !== u.id) throw new Bad('Not your order.', 403); upi = S().upi; name = 'Udane'; amt = r2(x.total + x.fee); note = 'Order ' + x.no; } if (!upi) throw new Bad('Add the UPI ID first.'); const svg = await QR.toString(upiLink(upi, name, amt, note), { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }); res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' }); return res.end(svg); }
   if (p === 'sales.csv' && u.role === 'shop') { const rows = [['Date', 'Bill', 'Paid by', 'Credit name', 'Items', 'Total', 'Made by', 'Cancelled']]; for (const b of all('SELECT * FROM bills WHERE shop=? ORDER BY at', u.shop)) rows.push([new Date(b.at + 198e5).toISOString().slice(0, 16).replace('T', ' '), b.id, b.method, b.name, JSON.parse(b.lines).map(l => `${l.qty} ${l.name}`).join('; '), b.total, b.who, b.void ? b.void_why : '']); res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="udane-sales.csv"', 'cache-control': 'no-store' }); return res.end('\ufeff' + rows.map(r => r.map(csvCell).join(',')).join('\r\n')); }
@@ -343,7 +370,8 @@ async function api(req, res, url) {
 }
 const backup = name => { const f = path.join(DATA, 'backups', `${name}-${randomBytes(3).toString('hex')}.db`); db.exec(`VACUUM INTO '${f.replace(/'/g, "''")}'`); return f; };
 const daily = () => { const d = path.join(DATA, 'backups'), day = new Date(now() + 198e5).toISOString().slice(0, 10), have = fs.readdirSync(d).filter(f => f.startsWith('day-')).sort(); if (!have.some(f => f.startsWith('day-' + day))) { backup('day-' + day); for (const f of have.slice(0, Math.max(0, have.length - 6))) fs.rmSync(path.join(d, f)); } run('DELETE FROM sessions WHERE at<?', now() - 90 * DAY); };
-const SAFE = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'x-frame-options': 'DENY', 'permissions-policy': 'camera=(self), geolocation=(self)', 'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" };
+const html = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), credits = () => { const m = new Map(); for (const i of all("SELECT name,photo_by b FROM items WHERE gone=0 AND photo<>'' AND photo_by<>'' ORDER BY name")) { const b = JSON.parse(i.b); if (!m.has(b.link + i.name)) m.set(b.link + i.name, `<li>${html(i.name)}: <a href="${html(b.link)}" rel="noopener">photo</a> by ${html(b.who)}${b.lic ? ', ' + html(b.lic) : ''}</li>`); } return m.size ? `<ul>${[...m.values()].join('')}</ul>` : '<p>No photos from free libraries are in use now.</p>'; };
+const SAFE = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'x-frame-options': 'DENY', 'permissions-policy': 'camera=(self), geolocation=(self)', 'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://upload.wikimedia.org https://thumb.wikimedia.org https://images.openfoodfacts.org; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" };
 const server = http.createServer(async (req, res) => {
   for (const k in SAFE) res.setHeader(k, SAFE[k]); if (req.headers['x-forwarded-proto'] === 'https') res.setHeader('strict-transport-security', 'max-age=31536000');
   try {
@@ -352,8 +380,8 @@ const server = http.createServer(async (req, res) => {
     const ph = /^\/photo\/([0-9a-f]{24}\.(jpg|png|webp))$/.exec(url.pathname); if (ph) { const f = path.join(PHOTOS, ph[1]); if (!fs.existsSync(f)) throw new Bad('Not found.', 404); res.writeHead(200, { 'content-type': { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[ph[2]], 'cache-control': 'public, max-age=31536000, immutable' }); return fs.createReadStream(f).pipe(res); }
     if (!['GET', 'HEAD'].includes(req.method)) throw new Bad('Not found.', 404);
     let f = decodeURIComponent(url.pathname), m = /^\/(shop|order|ride|admin)(\/?)$/.exec(f); if (m && !m[2]) { res.writeHead(301, { location: f + '/' }); return res.end(); }
-    f = m ? `/${m[1]}.html` : f === '/' ? '/index.html' : f === '/privacy' ? '/privacy.html' : f; const full_ = path.join(PUB, path.normalize(f)); if (!full_.startsWith(PUB + path.sep) || !fs.existsSync(full_) || !fs.statSync(full_).isFile()) throw new Bad('Not found.', 404);
-    let buf = fs.readFileSync(full_); if (full_.endsWith('.html') && buf.includes('<!--contact-->')) buf = Buffer.from(buf.toString().replaceAll('<!--contact-->', MAIL ? `<a href="mailto:${MAIL}">${MAIL}</a>` : 'the person who runs Udane in your area')); const tag = `"${sha(buf).slice(0, 16)}"`; if (req.headers['if-none-match'] === tag) { res.writeHead(304, { etag: tag }); return res.end(); } res.writeHead(200, { 'content-type': MIME[path.extname(full_)] || 'application/octet-stream', 'cache-control': 'no-cache', etag: tag }); res.end(req.method === 'HEAD' ? undefined : buf);
+    f = m ? `/${m[1]}.html` : f === '/' ? '/index.html' : f === '/privacy' ? '/privacy.html' : f === '/credits' ? '/credits.html' : f; const full_ = path.join(PUB, path.normalize(f)); if (!full_.startsWith(PUB + path.sep) || !fs.existsSync(full_) || !fs.statSync(full_).isFile()) throw new Bad('Not found.', 404);
+    let buf = fs.readFileSync(full_); if (full_.endsWith('.html') && /<!--(contact|credits)-->/.test(buf)) buf = Buffer.from(buf.toString().replaceAll('<!--credits-->', full_.endsWith('credits.html') ? credits() : '').replaceAll('<!--contact-->', MAIL ? `<a href="mailto:${MAIL}">${MAIL}</a>` : 'the person who runs Udane in your area')); const tag = `"${sha(buf).slice(0, 16)}"`; if (req.headers['if-none-match'] === tag) { res.writeHead(304, { etag: tag }); return res.end(); } res.writeHead(200, { 'content-type': MIME[path.extname(full_)] || 'application/octet-stream', 'cache-control': 'no-cache', etag: tag }); res.end(req.method === 'HEAD' ? undefined : buf);
   } catch (e) { const ok = e instanceof Bad; if (!ok) console.error(e); if (res.headersSent) return res.end(); send(res, ok ? e.code : e instanceof URIError ? 400 : 500, { error: ok ? e.message : 'Something went wrong. Try again.' }); }
 });
 daily(); setInterval(() => { try { daily(); } catch (e) { console.error('backup', e.message); } }, 36e5).unref();
