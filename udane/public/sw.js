@@ -1,5 +1,5 @@
 /* Keeps the app screens on the phone so they open without a network, and shows alerts. */
-const V = 'udane-7', FILES = ['/style.css', '/common.js', '/ml.js', '/art.js', '/sheet.js', '/shop.js', '/order.js', '/ride.js', '/admin.js', '/shop/', '/order/', '/ride/', '/latin.woff2', '/latin-ext.woff2', '/malayalam.woff2', '/icon-192.png'];
+const V = 'udane-8', FILES = ['/style.css', '/common.js', '/ml.js', '/art.js', '/sheet.js', '/shop.js', '/order.js', '/ride.js', '/admin.js', '/shop/', '/order/', '/ride/', '/latin.woff2', '/latin-ext.woff2', '/malayalam.woff2', '/icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== V).map(x => caches.delete(x)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {
