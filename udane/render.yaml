@@ -1,0 +1,24 @@
+# Render reads this file and sets everything up: one always-on server in Singapore with a 1 GB disk for the records.
+services:
+  - type: web
+    name: udane
+    runtime: node
+    region: singapore
+    plan: starter
+    numInstances: 1
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    disk:
+      name: udane-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATA_DIR
+        value: /var/data
+      - key: SETUP_KEY
+        generateValue: true
+      - key: CONTACT # your email, shown on the privacy page and used by the phone alert services
+        sync: false
